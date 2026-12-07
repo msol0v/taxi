@@ -4,6 +4,7 @@
 
 import os
 import sys
+import itertools
 
 import cocotb
 from cocotb.clock import Clock
@@ -19,8 +20,8 @@ class SfpCoreTB:
     def __init__(self, dut):
         self.dut = dut
         cocotb.start_soon(Clock(dut.clk, 8, unit="ns").start())
-        cocotb.start_soon(Clock(dut.s_clk_fifo_tx, 8, unit="ns").start())
-        cocotb.start_soon(Clock(dut.m_clk_fifo_rx, 8, unit="ns").start())
+        cocotb.start_soon(Clock(dut.s_clk_fifo_tx, 3.2, unit="ns").start())
+        cocotb.start_soon(Clock(dut.m_clk_fifo_rx, 3.2, unit="ns").start())
 
         cocotb.start_soon(Clock(dut.sfp_mgt_refclk_p, 6.4, unit="ns").start())
 
@@ -84,12 +85,13 @@ async def test_tx_axis_to_sfp(dut):
     tb = SfpCoreTB(dut)
     await tb.reset_and_wait_link()
 
-    payload = bytes((i * 7 + 3) & 0xFF for i in range(96))
-    await tb.tx_axis.send(AxiStreamFrame(payload))
-
-    frame = await with_timeout(tb.serdes_tx.recv(), 100, "us")
-    assert frame.get_payload() == payload
-    assert frame.check_fcs()
+    tb.tx_axis.set_pause_generator(itertools.cycle([0, 0, 1, 0]))
+    for length in [42, 60, 61, 64, 65, 96, 1514]:
+        payload = bytes((i * 7 + 3) & 0xFF for i in range(length))
+        await tb.tx_axis.send(AxiStreamFrame(payload))
+        frame = await with_timeout(tb.serdes_tx.recv(), 100, "us")
+        assert frame.get_payload() == payload.ljust(60, b"\x00")
+        assert frame.check_fcs()
 
 
 @cocotb.test()
@@ -98,8 +100,16 @@ async def test_rx_sfp_to_axis(dut):
     tb = SfpCoreTB(dut)
     await tb.reset_and_wait_link()
 
-    payload = bytes((255 - i * 5) & 0xFF for i in range(96))
-    await tb.serdes_rx.send(XgmiiFrame.from_payload(payload))
-
-    frame = await with_timeout(tb.rx_axis.recv(), 100, "us")
-    assert bytes(frame.tdata) == payload
+    tb.rx_axis.set_pause_generator(itertools.cycle([1, 1, 1, 0]))
+    for length in [60, 61, 64, 65, 96, 1514]:
+        payload = bytes((255 - i * 5) & 0xFF for i in range(length))
+        await tb.serdes_rx.send(XgmiiFrame.from_payload(payload))
+        frame = await with_timeout(tb.rx_axis.recv(), 100, "us")
+        assert bytes(frame.tdata) == payload
+        assert frame.tuser == 0
+    # Corrupt FCS must be discarded by the frame FIFO before reaching DMA.
+    bad = XgmiiFrame.from_payload(bytes(range(60)))
+    bad.data[-1] ^= 1
+    await tb.serdes_rx.send(bad)
+    await Timer(5, unit="us")
+    assert tb.rx_axis.empty()
