@@ -1,0 +1,21 @@
+# Результаты сборки Vitis и временные файлы IDE.
+/vitis_workspace/.metadata/
+/vitis_workspace/.analytics
+/vitis_workspace/IDE.log
+/vitis_workspace/RemoteSystemsTempFiles/
+/vitis_workspace/*/Debug/
+/vitis_workspace/*/Release/
+/vitis_workspace/*/_ide/
+/vitis_workspace/*_system/
+/vitis_workspace/kr260_platform/
+
+# Готовые образы храним отдельно от исходников.
+/lwip_netif/deploy/
+/lwip_netif/*.tar.gz
+/lwip_netif/tests/test_netif
+/vitis_workspace/sfp_lwip_ping/
+/vitis_workspace/*/.project
+/vitis_workspace/*/.cproject
+/vitis_workspace/*/.gitignore
+/vitis_workspace/*/*.prj
+/vitis_workspace/*/src/README.txt
