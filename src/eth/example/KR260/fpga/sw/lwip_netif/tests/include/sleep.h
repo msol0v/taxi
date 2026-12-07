@@ -1,1 +1,0 @@
-void usleep(unsigned usec);

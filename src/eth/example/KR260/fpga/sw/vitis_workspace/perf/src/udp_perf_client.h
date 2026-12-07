@@ -99,7 +99,10 @@ struct perf_stats {
 #define UDP_SERVER_IP_ADDRESS "192.168.100.200"
 
 /* UDP buffer length in bytes */
-#define UDP_SEND_BUFSIZE 1440
+// Стандартный MTU 1500:
+// #define UDP_SEND_BUFSIZE 1440
+// Jumbo frame, MTU 9000: 9000 - 20 байт IPv4 - 8 байт UDP.
+#define UDP_SEND_BUFSIZE 8972
 
 /* MAX UDP send retries */
 #define MAX_SEND_RETRY 10

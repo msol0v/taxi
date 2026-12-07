@@ -29,7 +29,10 @@
 #define ERROR_MASK     0x70U
 #define IOC            0x1000U
 #define IRQ_MASK       0x7000U
-#define BUFFER_SIZE    1600U
+// Стандартный MTU 1500:
+// #define BUFFER_SIZE    1600U
+// Jumbo frame, MTU 9000: размер буфера DMA кратен 64 байтам.
+#define BUFFER_SIZE    9216U
 #define TX_QUEUE_SIZE  8U
 #define TIMEOUT_MS     1000U
 
@@ -116,7 +119,10 @@ static void tx_start(void)
 static err_t linkoutput(struct netif *netif, struct pbuf *p)
 {
     if (!healthy || !netif_is_link_up(netif)) return ERR_IF;
-    if (!p || p->tot_len < 14 || p->tot_len > 1518) return ERR_BUF;
+    // Стандартный MTU 1500:
+    // if (!p || p->tot_len < 14 || p->tot_len > 1518) return ERR_BUF;
+    // Jumbo frame, MTU 9000: 14 байт Ethernet + 9000 байт IP.
+    if (!p || p->tot_len < 14 || p->tot_len > 9014) return ERR_BUF;
     if (tx_count == TX_QUEUE_SIZE) return ERR_MEM;
     /* pbuf может быть цепочкой, собираем весь кадр в один буфер. */
     if (pbuf_copy_partial(p, tx_buffer[tx_tail], p->tot_len, 0) != p->tot_len)
@@ -233,7 +239,10 @@ err_t kr260_netif_init(struct netif *netif)
     netif->name[0] = 's'; netif->name[1] = 'f';
     netif->output = etharp_output;
     netif->linkoutput = linkoutput;
-    netif->mtu = 1500;
+    // Стандартный MTU 1500:
+    // netif->mtu = 1500;
+    // Jumbo frame:
+    netif->mtu = 9000;
     netif->hwaddr_len = ETH_HWADDR_LEN;
     const uint8_t mac[6] = {0x02,0x26,0x00,0x10,0x00,0x01};
     memcpy(netif->hwaddr, mac, sizeof(mac));
@@ -288,7 +297,10 @@ err_t kr260_netif_poll(struct netif *netif)
         struct pbuf *p = NULL;
         /* DMA записал данные в DDR, старую копию в кеше больше не используем. */
         Xil_DCacheInvalidateRange((INTPTR)rx_buffer, sizeof(rx_buffer));
-        if (length >= 14U && length <= 1518U) {
+        // Стандартный MTU 1500:
+        // if (length >= 14U && length <= 1518U) {
+        // Jumbo frame, MTU 9000: кадр без VLAN и FCS.
+        if (length >= 14U && length <= 9014U) {
             p = pbuf_alloc(PBUF_RAW, (u16_t)length, PBUF_POOL);
             if (p && pbuf_take(p, rx_buffer, (u16_t)length) != ERR_OK) {
                 pbuf_free(p); p = NULL;
