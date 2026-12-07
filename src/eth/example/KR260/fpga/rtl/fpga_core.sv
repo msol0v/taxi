@@ -41,6 +41,8 @@ module fpga_core #
      */
     output wire logic [1:0]  led,
     output wire logic [1:0]  sfp_led,
+    // Asynchronous to the DMA clock; synchronize at the consumer.
+    output wire logic [2:0]  sfp_status,
 
     /*
      * Ethernet: SFP+
@@ -89,6 +91,10 @@ wire sfp_rx_clk[1];
 wire sfp_rx_rst[1];
 
 wire sfp_rx_status[1];
+
+assign sfp_status = {sfp_rx_rst[0], sfp_tx_rst[0], sfp_rx_status[0]};
+assign sfp_led = {sfp_rx_status[0], ~sfp_mod_abs};
+assign led = {sfp_rx_status[0], ~rst};
 
 wire sfp_gtpowergood;
 
@@ -677,7 +683,7 @@ for (genvar n = 0; n < $size(axis_sfp_tx); n = n + 1) begin : sfp_ch
         .USER_BAD_FRAME_MASK(1'b1),
         .DROP_OVERSIZE_FRAME(1),
         .DROP_BAD_FRAME(1),
-        .DROP_WHEN_FULL(1)
+        .DROP_WHEN_FULL(0)
     )
     tx_ch_fifo (
         /*

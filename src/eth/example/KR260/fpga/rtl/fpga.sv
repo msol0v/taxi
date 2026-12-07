@@ -250,6 +250,37 @@ assign sfp_i2c_sda = sfp_i2c_sda_t_reg ? 1'bz : sfp_i2c_sda_o_reg;
 
 wire [0:0] eth_resetn;
 wire       pl_clk0;
+wire [1:0] diag_control;
+wire [31:0] diag_status;
+wire [2:0] sfp_status;
+wire dma_loopback = diag_control[0];
+wire fifo_reset = diag_control[1];
+wire [5:0] sfp_status_sync2;
+taxi_sync_signal #(.WIDTH(6)) sync_sfp_status_inst (
+    .clk(clk_312mhz_int),
+    .in({sfp_tx_fault_int, sfp_rx_los_int, sfp_mod_abs_int, sfp_status}),
+    .out(sfp_status_sync2)
+);
+reg [7:0] dma_tx_packets = '0;
+reg [7:0] dma_rx_packets = '0;
+
+always @(posedge clk_312mhz_int) begin
+    if (rst_312mhz_int || !eth_resetn[0] || fifo_reset) begin
+        dma_tx_packets <= '0;
+        dma_rx_packets <= '0;
+    end else begin
+        if (dma_tx_tvalid && dma_tx_tready && dma_tx_tlast)
+            dma_tx_packets <= dma_tx_packets + 1'b1;
+        if (dma_rx_tvalid && dma_rx_tready && dma_rx_tlast)
+            dma_rx_packets <= dma_rx_packets + 1'b1;
+    end
+end
+
+// ABI A1: [31:24] ID, [23:16] RX packets, [15:8] TX packets,
+// [7] RX valid, [6] TX ready, [5:3] fault/LOS/absent,
+// [2:0] RX reset/TX reset/10G RX link status.
+assign diag_status = {8'hA1, dma_rx_packets, dma_tx_packets,
+    dma_rx_tvalid, dma_tx_tready, sfp_status_sync2};
 
 // DMA -> Ethernet TX
 wire [31:0] dma_tx_tdata;
@@ -269,32 +300,34 @@ wire        dma_rx_tready;
 assign s_clk_int = clk_312mhz_int;
 assign m_clk_int = clk_312mhz_int;
 
-assign s_rst_int = rst_312mhz_int | ~eth_resetn[0];
-assign m_rst_int = rst_312mhz_int | ~eth_resetn[0];
+assign s_rst_int = rst_312mhz_int | ~eth_resetn[0] | fifo_reset;
+assign m_rst_int = rst_312mhz_int | ~eth_resetn[0] | fifo_reset;
 
 // DMA MM2S -> TX FIFO
 assign s_axis_int.tdata  = dma_tx_tdata;
 assign s_axis_int.tkeep  = dma_tx_tkeep;
 assign s_axis_int.tstrb  = dma_tx_tkeep;
 assign s_axis_int.tlast  = dma_tx_tlast;
-assign s_axis_int.tvalid = dma_tx_tvalid;
+assign s_axis_int.tvalid = dma_tx_tvalid && !dma_loopback && !fifo_reset;
 assign s_axis_int.tid    = '0;
 assign s_axis_int.tdest  = '0;
 assign s_axis_int.tuser  = '0;
 
-assign dma_tx_tready = s_axis_int.tready;
+assign dma_tx_tready = !fifo_reset && (dma_loopback ? dma_rx_tready : s_axis_int.tready);
 
 // RX FIFO -> DMA S2MM
-assign dma_rx_tdata  = m_axis_int.tdata;
-assign dma_rx_tkeep  = m_axis_int.tkeep;
-assign dma_rx_tlast  = m_axis_int.tlast;
-assign dma_rx_tvalid = m_axis_int.tvalid;
+assign dma_rx_tdata  = dma_loopback ? dma_tx_tdata : m_axis_int.tdata;
+assign dma_rx_tkeep  = dma_loopback ? dma_tx_tkeep : m_axis_int.tkeep;
+assign dma_rx_tlast  = dma_loopback ? dma_tx_tlast : m_axis_int.tlast;
+assign dma_rx_tvalid = !fifo_reset && (dma_loopback ? dma_tx_tvalid : m_axis_int.tvalid);
 
-assign m_axis_int.tready = dma_rx_tready;
+assign m_axis_int.tready = dma_rx_tready && !dma_loopback && !fifo_reset;
 
 zynq_ps zynq_ps_inst (
     .eth_clk(clk_312mhz_int),
     .eth_resetn(eth_resetn),
+    .diag_control(diag_control),
+    .diag_status(diag_status),
 
     // DMA  -> Ethernet TX
     .m_axis_eth_tx_tdata(dma_tx_tdata),
@@ -335,6 +368,7 @@ core_inst (
      */
     .led(led),
     .sfp_led(sfp_led),
+    .sfp_status(sfp_status),
 
     /*
      * Ethernet: SFP+

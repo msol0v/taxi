@@ -31,7 +31,7 @@ set script_folder [_tcl::get_script_folder]
 ################################################################
 # Check if script is running in correct Vivado version.
 ################################################################
-set scripts_vivado_version 2022.2
+set scripts_vivado_version 2022.1
 set current_vivado_version [version -short]
 
 if { [string first $scripts_vivado_version $current_vivado_version] == -1 } {
@@ -232,6 +232,8 @@ proc create_root_design { parentCell } {
    CONFIG.ASSOCIATED_RESET {eth_resetn} \
  ] $eth_clk
   set eth_resetn [ create_bd_port -dir O -from 0 -to 0 -type rst eth_resetn ]
+  create_bd_port -dir O -from 1 -to 0 diag_control
+  create_bd_port -dir I -from 31 -to 0 diag_status
   set pl_clk0 [ create_bd_port -dir O -type clk pl_clk0 ]
   set_property -dict [ list \
    CONFIG.ASSOCIATED_BUSIF {} \
@@ -247,7 +249,7 @@ proc create_root_design { parentCell } {
     CONFIG.c_include_s2mm {1} \
     CONFIG.c_include_s2mm_dre {1} \
     CONFIG.c_include_s2mm_sf {1} \
-    CONFIG.c_include_sg {1} \
+    CONFIG.c_include_sg {0} \
     CONFIG.c_increase_throughput {1} \
     CONFIG.c_m_axi_mm2s_data_width {128} \
     CONFIG.c_m_axi_s2mm_data_width {128} \
@@ -258,6 +260,14 @@ proc create_root_design { parentCell } {
     CONFIG.c_sg_include_stscntrl_strm {0} \
     CONFIG.c_sg_length_width {23} \
   ] $axi_dma
+
+  # Software loopback/FIFO reset and read-only link/stream diagnostics.
+  set diag_gpio [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 diag_gpio]
+  set_property -dict [list CONFIG.C_IS_DUAL {1} CONFIG.C_GPIO_WIDTH {2} \
+    CONFIG.C_ALL_OUTPUTS {1} CONFIG.C_DOUT_DEFAULT {0x00000002} \
+    CONFIG.C_GPIO2_WIDTH {32} CONFIG.C_ALL_INPUTS_2 {1}] $diag_gpio
+  set dma_ctrl_sc [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 dma_ctrl_sc]
+  set_property -dict [list CONFIG.NUM_SI {1} CONFIG.NUM_MI {2}] $dma_ctrl_sc
 
 
   # Create instance: dma_ctrl_cc, and set properties
@@ -282,7 +292,7 @@ proc create_root_design { parentCell } {
   set dma_mem_sc [ create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 dma_mem_sc ]
   set_property -dict [list \
     CONFIG.NUM_MI {1} \
-    CONFIG.NUM_SI {3} \
+    CONFIG.NUM_SI {2} \
   ] $dma_mem_sc
 
 
@@ -640,16 +650,21 @@ Port;FD4A0000;FD4AFFFF;1|FPD;DPDMA;FD4C0000;FD4CFFFF;1|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_intf_net -intf_net axi_dma_M_AXIS_MM2S [get_bd_intf_ports m_axis_eth_tx] [get_bd_intf_pins axi_dma/M_AXIS_MM2S]
   connect_bd_intf_net -intf_net axi_dma_M_AXI_MM2S [get_bd_intf_pins axi_dma/M_AXI_MM2S] [get_bd_intf_pins dma_mem_sc/S00_AXI]
   connect_bd_intf_net -intf_net axi_dma_M_AXI_S2MM [get_bd_intf_pins axi_dma/M_AXI_S2MM] [get_bd_intf_pins dma_mem_sc/S01_AXI]
-  connect_bd_intf_net -intf_net axi_dma_M_AXI_SG [get_bd_intf_pins axi_dma/M_AXI_SG] [get_bd_intf_pins dma_mem_sc/S02_AXI]
-  connect_bd_intf_net -intf_net dma_ctrl_cc_M_AXI [get_bd_intf_pins axi_dma/S_AXI_LITE] [get_bd_intf_pins dma_ctrl_cc/M_AXI]
+  connect_bd_intf_net [get_bd_intf_pins dma_ctrl_cc/M_AXI] [get_bd_intf_pins dma_ctrl_sc/S00_AXI]
+  connect_bd_intf_net [get_bd_intf_pins dma_ctrl_sc/M00_AXI] [get_bd_intf_pins axi_dma/S_AXI_LITE]
+  connect_bd_intf_net [get_bd_intf_pins dma_ctrl_sc/M01_AXI] [get_bd_intf_pins diag_gpio/S_AXI]
   connect_bd_intf_net -intf_net dma_ctrl_pc_M_AXI [get_bd_intf_pins dma_ctrl_cc/S_AXI] [get_bd_intf_pins dma_ctrl_pc/M_AXI]
   connect_bd_intf_net -intf_net dma_mem_sc_M00_AXI [get_bd_intf_pins dma_mem_cc/S_AXI] [get_bd_intf_pins dma_mem_sc/M00_AXI]
   connect_bd_intf_net -intf_net zynq_ultra_ps_M_AXI_HPM0_FPD [get_bd_intf_pins dma_ctrl_pc/S_AXI] [get_bd_intf_pins zynq_ultra_ps/M_AXI_HPM0_FPD]
 
   # Create port connections
+  connect_bd_net [get_bd_ports diag_control] [get_bd_pins diag_gpio/gpio_io_o]
+  connect_bd_net [get_bd_ports diag_status] [get_bd_pins diag_gpio/gpio2_io_i]
+  connect_bd_net [get_bd_ports eth_clk] [get_bd_pins dma_ctrl_sc/aclk] [get_bd_pins diag_gpio/s_axi_aclk]
+  connect_bd_net [get_bd_pins eth_reset/peripheral_aresetn] [get_bd_pins dma_ctrl_sc/aresetn] [get_bd_pins diag_gpio/s_axi_aresetn]
   connect_bd_net -net axi_dma_mm2s_introut [get_bd_pins axi_dma/mm2s_introut] [get_bd_pins dma_irq_concat/In0]
   connect_bd_net -net axi_dma_s2mm_introut [get_bd_pins axi_dma/s2mm_introut] [get_bd_pins dma_irq_concat/In1]
-  connect_bd_net -net eth_clk_1 [get_bd_ports eth_clk] [get_bd_pins axi_dma/m_axi_mm2s_aclk] [get_bd_pins axi_dma/m_axi_s2mm_aclk] [get_bd_pins axi_dma/m_axi_sg_aclk] [get_bd_pins axi_dma/s_axi_lite_aclk] [get_bd_pins dma_ctrl_cc/m_axi_aclk] [get_bd_pins dma_mem_cc/s_axi_aclk] [get_bd_pins dma_mem_sc/aclk] [get_bd_pins eth_reset/slowest_sync_clk]
+  connect_bd_net -net eth_clk_1 [get_bd_ports eth_clk] [get_bd_pins axi_dma/m_axi_mm2s_aclk] [get_bd_pins axi_dma/m_axi_s2mm_aclk] [get_bd_pins axi_dma/s_axi_lite_aclk] [get_bd_pins dma_ctrl_cc/m_axi_aclk] [get_bd_pins dma_mem_cc/s_axi_aclk] [get_bd_pins dma_mem_sc/aclk] [get_bd_pins eth_reset/slowest_sync_clk]
   connect_bd_net -net eth_reset_peripheral_aresetn [get_bd_ports eth_resetn] [get_bd_pins axi_dma/axi_resetn] [get_bd_pins dma_ctrl_cc/m_axi_aresetn] [get_bd_pins dma_mem_cc/s_axi_aresetn] [get_bd_pins dma_mem_sc/aresetn] [get_bd_pins eth_reset/peripheral_aresetn]
   connect_bd_net -net irq_zero_dout [get_bd_pins dma_irq_concat/In2] [get_bd_pins dma_irq_concat/In3] [get_bd_pins dma_irq_concat/In4] [get_bd_pins dma_irq_concat/In5] [get_bd_pins dma_irq_concat/In6] [get_bd_pins dma_irq_concat/In7] [get_bd_pins irq_zero/dout]
   connect_bd_net -net pl_ps_irq0_0_1 [get_bd_pins dma_irq_concat/dout] [get_bd_pins zynq_ultra_ps/pl_ps_irq0]
@@ -664,9 +679,8 @@ Port;FD4A0000;FD4AFFFF;1|FPD;DPDMA;FD4C0000;FD4CFFFF;1|FPD;DDR_XMPU5_CFG;FD05000
   assign_bd_address -offset 0x00000000 -range 0x80000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_MM2S] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_LOW] -force
   assign_bd_address -offset 0x000800000000 -range 0x000800000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_S2MM] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_HIGH] -force
   assign_bd_address -offset 0x00000000 -range 0x80000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_S2MM] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_LOW] -force
-  assign_bd_address -offset 0x000800000000 -range 0x000800000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_SG] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_HIGH] -force
-  assign_bd_address -offset 0x00000000 -range 0x80000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_SG] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_LOW] -force
   assign_bd_address -offset 0xA0000000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps/Data] [get_bd_addr_segs axi_dma/S_AXI_LITE/Reg] -force
+  assign_bd_address -offset 0xA0010000 -range 0x00010000 -target_address_space [get_bd_addr_spaces zynq_ultra_ps/Data] [get_bd_addr_segs diag_gpio/S_AXI/Reg] -force
 
 
   # Restore current instance
@@ -683,5 +697,9 @@ Port;FD4A0000;FD4AFFFF;1|FPD;DPDMA;FD4C0000;FD4CFFFF;1|FPD;DDR_XMPU5_CFG;FD05000
 ##################################################################
 
 create_root_design ""
+
+# Generate the HDL/synthesis targets for the block design so the RTL top can
+# instantiate zynq_ps during synthesis.
+generate_target all [get_files zynq_ps.bd]
 
 
