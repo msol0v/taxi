@@ -1,0 +1,19 @@
+# Временные файлы Vivado. Образы для переноса лежат в deployment/.
+/.Xil/
+/fpga/fpga_10g/*.rpt
+/fpga/fpga_10g/*.bit
+/fpga/fpga_10g/*.bin
+/fpga/fpga_10g/*.xsa
+/fpga/fpga_10g/*.xpr
+/fpga/fpga_10g/*.cache/
+/fpga/fpga_10g/*.gen/
+/fpga/fpga_10g/*.hw/
+/fpga/fpga_10g/*.runs/
+/fpga/fpga_10g/*.srcs/
+/fpga/fpga_10g/rev/
+/fpga/fpga_10g/defines.v
+/fpga/fpga_10g/create_project.tcl
+/fpga/fpga_10g/update_config.tcl
+/fpga/fpga_10g/run_synth.tcl
+/fpga/fpga_10g/run_impl.tcl
+/fpga/fpga_10g/generate_bit.tcl
