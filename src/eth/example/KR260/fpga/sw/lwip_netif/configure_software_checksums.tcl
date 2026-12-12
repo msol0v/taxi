@@ -1,7 +1,7 @@
 # Configure lwIP for this custom MAC path, which has no checksum offload.
 proc configure_software_checksums {workspace} {
     set bsp_root [file join $workspace kr260_platform psu_cortexa53_0 standalone_domain bsp psu_cortexa53_0]
-    set lwip_src [file join $bsp_root libsrc lwip211_v1_7 src]
+    set lwip_src [file join $bsp_root libsrc lwip211_v1_8 src]
     set template [file join $lwip_src contrib ports xilinx include lwipopts.h]
     set generated [file join $bsp_root include lwipopts.h]
     set exported [file join $workspace kr260_platform export kr260_platform sw kr260_platform standalone_domain bspinclude include lwipopts.h]
@@ -9,7 +9,7 @@ proc configure_software_checksums {workspace} {
     set xil_export [file join $workspace kr260_platform export kr260_platform sw kr260_platform standalone_domain bsplib lib libxil.a]
     # The BSP generator selects the A53 assembly and copies it to libsrc/.../src/boot.S;
     # this selected copy is the one compiled into libxil.a.
-    set boot_source [file join $bsp_root libsrc standalone_v7_7 src boot.S]
+    set boot_source [file join $bsp_root libsrc standalone_v8_0 src boot.S]
     set macros [dict create \
         CHECKSUM_GEN_TCP 1 CHECKSUM_GEN_UDP 1 CHECKSUM_GEN_IP 1 \
         CHECKSUM_CHECK_TCP 1 CHECKSUM_CHECK_UDP 1 CHECKSUM_CHECK_IP 1 \

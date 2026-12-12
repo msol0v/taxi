@@ -31,14 +31,14 @@ set script_folder [_tcl::get_script_folder]
 ################################################################
 # Check if script is running in correct Vivado version.
 ################################################################
-set scripts_vivado_version 2022.1
+set scripts_vivado_version 2022.2
 set current_vivado_version [version -short]
 
 if { [string first $scripts_vivado_version $current_vivado_version] == -1 } {
    puts ""
    catch {common::send_gid_msg -ssname BD::TCL -id 2041 -severity "ERROR" "This script was generated using Vivado <$scripts_vivado_version> and is being run in <$current_vivado_version> of Vivado. Please run the script in Vivado <$scripts_vivado_version> then open the design in Vivado <$current_vivado_version>. Upgrade the design by running \"Tools => Report => Report IP Status...\", then run write_bd_tcl to create an updated script."}
 
-   return 1
+   error "Unsupported Vivado version: $current_vivado_version (expected $scripts_vivado_version)"
 }
 
 ################################################################
@@ -698,8 +698,19 @@ Port;FD4A0000;FD4AFFFF;1|FPD;DPDMA;FD4C0000;FD4CFFFF;1|FPD;DDR_XMPU5_CFG;FD05000
 
 create_root_design ""
 
-# Generate the HDL/synthesis targets for the block design so the RTL top can
-# instantiate zynq_ps during synthesis.
-generate_target all [get_files zynq_ps.bd]
+# Generate the block design and wrapper as part of project creation.
+set bd_file [get_files -quiet zynq_ps.bd]
+if {[llength $bd_file] != 1} {
+    error "zynq_ps.bd was not created"
+}
+generate_target all $bd_file
+make_wrapper -files $bd_file -top
+
+set wrapper_file fpga.gen/sources_1/bd/zynq_ps/hdl/zynq_ps_wrapper.v
+if {![file exists $wrapper_file]} {
+    error "BD wrapper was not generated: $wrapper_file"
+}
+add_files -norecurse $wrapper_file
+update_compile_order -fileset sources_1
 
 
