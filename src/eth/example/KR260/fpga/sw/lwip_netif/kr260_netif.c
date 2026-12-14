@@ -65,7 +65,8 @@ static struct pbuf *tx_packet[TX_COUNT];
 static struct rx_buffer buffers[RX_BUFFERS];
 static struct rx_buffer *rx_buffer[RX_COUNT];
 static unsigned tx_head, tx_tail, tx_used, rx_head, rx_tail, rx_used;
-static uint32_t tx_progress, last_link_poll, tx_packets, rx_packets, errors;
+static uint32_t tx_progress, last_link_poll, tx_packets, rx_packets, errors, input_drops;
+static uint32_t diag_control_bits;
 static struct netif *owner;
 static int healthy;
 _Static_assert(sizeof(struct descriptor) == 64, "BD must occupy 64 bytes");
@@ -107,12 +108,35 @@ static void ring_init(struct descriptor *ring, unsigned count)
     Xil_DCacheFlushRange((INTPTR)ring, count * sizeof(*ring));
 }
 
+/* Страницы диагностического GPIO: 0 — состояние, 1..6 — счётчики PL. */
+static uint32_t diag_read(unsigned page)
+{
+    Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL,
+              diag_control_bits | (page << 2));
+    return Xil_In32(KR260_DIAG_BASE + KR260_DIAG_STATUS);
+}
+
 void kr260_netif_dump(void)
 {
-    xil_printf("DMA SG TX=%08x RX=%08x PL=%08x TXpkt=%u RXpkt=%u errors=%u TXbd=%u RXbd=%u\r\n",
-        Xil_In32(DMA_BASE + TX + SR), Xil_In32(DMA_BASE + RX + SR),
-        Xil_In32(KR260_DIAG_BASE + KR260_DIAG_STATUS),
-        tx_packets, rx_packets, errors, tx_used, rx_used);
+    static uint32_t previous[7];
+    static uint32_t previous_cpu, previous_drop;
+    uint32_t value[7];
+    unsigned i, pending = 0, free_buffers = 0;
+    for (i = 0; i < 7; i++) value[i] = diag_read(i);
+    Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, diag_control_bits);
+    for (i = 0; i < rx_used; i++)
+        if (status(&rx_bd[(rx_head + i) % RX_COUNT]) & COMPLETE) pending++;
+    for (i = 0; i < RX_BUFFERS; i++)
+        if (!buffers[i].busy) free_buffers++;
+    xil_printf("RX since report MAC=%u bad=%u FIFO=%u ovf=%u DMA=%u CPU=%u drop=%u stall=%u pend=%u free=%u SR=%08x\r\n",
+        value[1] - previous[1], value[2] - previous[2],
+        value[3] - previous[3], value[4] - previous[4],
+        value[5] - previous[5], rx_packets - previous_cpu,
+        input_drops - previous_drop, value[6] - previous[6], pending, free_buffers,
+        Xil_In32(DMA_BASE + RX + SR));
+    for (i = 0; i < 7; i++) previous[i] = value[i];
+    previous_cpu = rx_packets;
+    previous_drop = input_drops;
 }
 
 static int reset_dma(void)
@@ -228,7 +252,8 @@ static int start_dma(void)
         rx_buffer[i] = NULL;
     }
     tx_head = tx_tail = tx_used = rx_head = rx_tail = rx_used = 0;
-    Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, KR260_DIAG_FIFO_RESET);
+    diag_control_bits = KR260_DIAG_FIFO_RESET;
+    Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, diag_control_bits);
     usleep(10);
     ring_init(tx_bd, TX_COUNT);
     ring_init(rx_bd, RX_COUNT);
@@ -241,7 +266,8 @@ static int start_dma(void)
     while ((Xil_In32(DMA_BASE + TX + SR) | Xil_In32(DMA_BASE + RX + SR)) & HALTED)
         if ((uint32_t)(sys_now() - started) >= TIMEOUT_MS) return 0;
     rx_refill();
-    Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, 0);
+    diag_control_bits = 0;
+    Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, diag_control_bits);
     return 1;
 }
 
@@ -299,8 +325,12 @@ err_t kr260_netif_init(struct netif *netif)
 {
     const uint8_t mac[6] = {0x02, 0x26, 0x00, 0x10, 0x00, 0x01};
     if (!netif || owner) return ERR_ARG;
-    if ((Xil_In32(KR260_DIAG_BASE + KR260_DIAG_STATUS) & 0xFF000000U) != KR260_DIAG_ID)
+    uint32_t pl_status = Xil_In32(KR260_DIAG_BASE + KR260_DIAG_STATUS);
+    if ((pl_status & 0xFF000000U) != KR260_DIAG_ID) {
+        xil_printf("ERROR: PL ID: read %08x at %08x, expected A2xxxxxx; check bitstream\r\n",
+                   pl_status, KR260_DIAG_BASE + KR260_DIAG_STATUS);
         return ERR_IF;
+    }
     if (!start_dma()) {
         xil_printf("ERROR: DMA SG reset failed; check bitstream and M_AXI_SG\r\n");
         return ERR_IF;
@@ -315,7 +345,8 @@ err_t kr260_netif_init(struct netif *netif)
     owner = netif;
     healthy = 1;
     netif->flags |= NETIF_FLAG_LINK_UP;
-    Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, KR260_DIAG_LOOPBACK);
+    diag_control_bits = KR260_DIAG_LOOPBACK;
+    Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, diag_control_bits);
     usleep(10);
     int passed = selftest(netif);
     netif->flags &= (u8_t)~NETIF_FLAG_LINK_UP;
@@ -325,7 +356,8 @@ err_t kr260_netif_init(struct netif *netif)
         kr260_netif_dump();
         /* При неудачном сбросе память остаётся закреплена за DMA. */
         (void)reset_dma();
-        Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, KR260_DIAG_FIFO_RESET);
+        diag_control_bits = KR260_DIAG_FIFO_RESET;
+        Xil_Out32(KR260_DIAG_BASE + KR260_DIAG_CONTROL, diag_control_bits);
         return ERR_IF;
     }
     if (!start_dma()) return ERR_IF;
@@ -370,7 +402,10 @@ err_t kr260_netif_poll(struct netif *netif)
             p->len = p->tot_len = (u16_t)length;
             rx_refill();
             rx_packets++;
-            if (netif->input(p, netif) != ERR_OK) pbuf_free(p);
+            if (netif->input(p, netif) != ERR_OK) {
+                input_drops++;
+                pbuf_free(p);
+            }
         }
     }
     rx_refill();

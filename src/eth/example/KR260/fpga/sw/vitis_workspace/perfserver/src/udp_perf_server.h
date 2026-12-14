@@ -96,4 +96,7 @@ struct perf_stats {
 /* server port to listen on/connect to */
 #define UDP_CONN_PORT 5001
 
+int udp_perf_server_busy(void);
+void udp_perf_server_flush(void);
+
 #endif /* __UDP_PERF_SERVER_H_ */

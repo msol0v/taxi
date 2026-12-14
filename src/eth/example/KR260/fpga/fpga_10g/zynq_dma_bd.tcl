@@ -217,7 +217,7 @@ proc create_root_design { parentCell } {
 
 
   # Create ports
-  set diag_control [ create_bd_port -dir O -from 1 -to 0 diag_control ]
+  set diag_control [ create_bd_port -dir O -from 4 -to 0 diag_control ]
   set diag_status [ create_bd_port -dir I -from 31 -to 0 diag_status ]
   set eth_clk [ create_bd_port -dir I -type clk -freq_hz 312500000 eth_clk ]
   set_property -dict [ list \
@@ -257,7 +257,7 @@ proc create_root_design { parentCell } {
     CONFIG.C_ALL_OUTPUTS {1} \
     CONFIG.C_DOUT_DEFAULT {0x00000002} \
     CONFIG.C_GPIO2_WIDTH {32} \
-    CONFIG.C_GPIO_WIDTH {2} \
+    CONFIG.C_GPIO_WIDTH {5} \
     CONFIG.C_IS_DUAL {1} \
   ] $diag_gpio
 

@@ -222,13 +222,22 @@ int main(void)
 	start_application();
 	xil_printf("\r\n");
 	u32_t last_report = sys_now();
+	u32_t last_housekeeping = last_report;
 
 	while (1) {
+	    u32_t now;
 	    kr260_netif_poll(netif);  /* вместо xemacif_input(netif) */
 	    sys_check_timeouts();
-	    if ((u32_t)(sys_now() - last_report) >= 10000U) {
-	        kr260_netif_dump();
-	        last_report = sys_now();
+	    now = sys_now();
+	    if ((u32_t)(now - last_housekeeping) >= 100U) {
+	        last_housekeeping = now;
+	        if (!udp_perf_server_busy()) {
+	            if ((u32_t)(now - last_report) >= 10000U) {
+	                kr260_netif_dump();
+	                last_report = now;
+	            }
+	            udp_perf_server_flush();
+	        }
 	    }
 	}
 

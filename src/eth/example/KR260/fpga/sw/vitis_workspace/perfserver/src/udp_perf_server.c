@@ -32,9 +32,20 @@
 
 extern struct netif server_netif;
 static struct udp_pcb *pcb;
-static struct perf_stats server;
+/* Каждый UDP-поток iperf имеет свой исходный порт и счётчик пакетов. */
+#define MAX_SESSIONS 4
+struct udp_session {
+	ip_addr_t peer;
+	u16_t port;
+	u8_t active;
+	u8_t finished;
+	u64_t last_seen;
+	u64_t duration_ms;
+	struct perf_stats stats;
+};
+static struct udp_session sessions[MAX_SESSIONS];
+static u8_t next_client_id;
 /* Report interval in ms */
-#define REPORT_INTERVAL_TIME (INTERIM_REPORT_INTERVAL * 1000)
 
 void print_app_header(void)
 {
@@ -46,13 +57,13 @@ void print_app_header(void)
 
 }
 
-static void print_udp_conn_stats(void)
+static void print_udp_conn_stats(const struct udp_session *session)
 {
 	xil_printf("[%3d] local %s port %d connected with ",
-			server.client_id, inet_ntoa(server_netif.ip_addr),
+			session->stats.client_id, inet_ntoa(server_netif.ip_addr),
 			UDP_CONN_PORT);
-	xil_printf("%s port %d\r\n", inet_ntoa(pcb->remote_ip),
-			pcb->remote_port);
+	xil_printf("%s port %d\r\n", inet_ntoa(session->peer),
+			session->port);
 	xil_printf("[ ID] Interval\t     Transfer     Bandwidth\t");
 	xil_printf("    Lost/Total Datagrams\n\r");
 }
@@ -85,7 +96,7 @@ static void stats_buffer(char* outString,
 
 
 /** The report function of a TCP server session */
-static void udp_conn_report(u64_t diff,
+static void udp_conn_report(struct perf_stats *server, u64_t diff,
 		enum report_type report_type)
 {
 	u64_t total_len, cnt_datagrams, cnt_dropped_datagrams, total_packets;
@@ -94,15 +105,15 @@ static void udp_conn_report(u64_t diff,
 	char data[16], perf[16], time[64], drop[64];
 
 	if (report_type == INTER_REPORT) {
-		total_len = server.i_report.total_bytes;
-		cnt_datagrams = server.i_report.cnt_datagrams;
-		cnt_dropped_datagrams = server.i_report.cnt_dropped_datagrams;
+		total_len = server->i_report.total_bytes;
+		cnt_datagrams = server->i_report.cnt_datagrams;
+		cnt_dropped_datagrams = server->i_report.cnt_dropped_datagrams;
 	} else {
-		server.i_report.last_report_time = 0;
-		total_len = server.total_bytes;
-		cnt_datagrams = server.cnt_datagrams;
-		cnt_dropped_datagrams = server.cnt_dropped_datagrams;
-		cnt_out_of_order_datagrams = server.cnt_out_of_order_datagrams;
+		server->i_report.last_report_time = 0;
+		total_len = server->total_bytes;
+		cnt_datagrams = server->cnt_datagrams;
+		cnt_dropped_datagrams = server->cnt_dropped_datagrams;
+		cnt_out_of_order_datagrams = server->cnt_out_of_order_datagrams;
 	}
 
 	total_packets = cnt_datagrams + cnt_dropped_datagrams;
@@ -120,137 +131,142 @@ static void udp_conn_report(u64_t diff,
 	 * displaying results
 	 */
 	sprintf(time, "%4.1f-%4.1f sec",
-			(double)server.i_report.last_report_time,
-			(double)(server.i_report.last_report_time + duration));
+			(double)server->i_report.last_report_time,
+			(double)(server->i_report.last_report_time + duration));
 	sprintf(drop, "%4llu/%5llu (%.2g%%)", cnt_dropped_datagrams,
 			total_packets,
-			(100.0 * cnt_dropped_datagrams)/total_packets);
-	xil_printf("[%3d] %s  %sBytes  %sbits/sec  %s\n\r", server.client_id,
+			total_packets ? (100.0 * cnt_dropped_datagrams)/total_packets : 0.0);
+	xil_printf("[%3d] %s  %sBytes  %sbits/sec  %s\n\r", server->client_id,
 			time, data, perf, drop);
 
 	if (report_type == INTER_REPORT) {
-		server.i_report.last_report_time += duration;
+		server->i_report.last_report_time += duration;
 	} else if ((report_type != INTER_REPORT) && cnt_out_of_order_datagrams) {
 		xil_printf("[%3d] %s  %u datagrams received out-of-order\n\r",
-				server.client_id, time,
+				server->client_id, time,
 				cnt_out_of_order_datagrams);
 	}
 }
 
 
-static void reset_stats(void)
+static void reset_stats(struct perf_stats *server)
 {
-	server.client_id++;
+	server->client_id = ++next_client_id;
 	/* Save start time */
-	server.start_time = get_time_ms();
-	server.end_time = 0; /* ms */
-	server.total_bytes = 0;
-	server.cnt_datagrams = 0;
-	server.cnt_dropped_datagrams = 0;
-	server.cnt_out_of_order_datagrams = 0;
-	server.expected_datagram_id = 0;
+	server->start_time = get_time_ms();
+	server->end_time = 0; /* ms */
+	server->total_bytes = 0;
+	server->cnt_datagrams = 0;
+	server->cnt_dropped_datagrams = 0;
+	server->cnt_out_of_order_datagrams = 0;
+	server->expected_datagram_id = 0;
 
 	/* Initialize Interim report parameters */
-	server.i_report.start_time = 0;
-	server.i_report.total_bytes = 0;
-	server.i_report.cnt_datagrams = 0;
-	server.i_report.cnt_dropped_datagrams = 0;
-	server.i_report.last_report_time = 0;
+	server->i_report.start_time = 0;
+	server->i_report.total_bytes = 0;
+	server->i_report.cnt_datagrams = 0;
+	server->i_report.cnt_dropped_datagrams = 0;
+	server->i_report.last_report_time = 0;
 }
 
-/** Receive data on a udp session */
+/* Поиск активного потока; новый поток получает отдельную запись. */
+static struct udp_session *find_session(const ip_addr_t *addr, u16_t port,
+                                       int create)
+{
+	struct udp_session *free_slot = NULL;
+	u64_t now = get_time_ms();
+	unsigned i;
+	for (i = 0; i < MAX_SESSIONS; i++) {
+		struct udp_session *s = &sessions[i];
+		if (s->active && s->port == port && ip_addr_cmp(&s->peer, addr)) {
+			s->last_seen = now;
+			return s;
+		}
+		/* Если завершающий UDP-пакет потерян, слот можно занять вновь. */
+		if (s->active && now - s->last_seen > 15000U) {
+			s->active = 0;
+			s->finished = 1;
+			s->duration_ms = s->last_seen - s->stats.start_time;
+		}
+		if (!s->active && !s->finished && !free_slot) free_slot = s;
+	}
+	if (!create || !free_slot) return NULL;
+	free_slot->peer = *addr;
+	free_slot->port = port;
+	free_slot->active = 1;
+	free_slot->finished = 0;
+	free_slot->last_seen = now;
+	reset_stats(&free_slot->stats);
+	return free_slot;
+}
+
+/* UART блокирует polling. Печатаем результаты только после паузы в трафике. */
+int udp_perf_server_busy(void)
+{
+	u64_t now = get_time_ms();
+	unsigned i;
+	for (i = 0; i < MAX_SESSIONS; i++)
+		if (sessions[i].stats.client_id &&
+		    now - sessions[i].last_seen < 1000U) return 1;
+	return 0;
+}
+
+void udp_perf_server_flush(void)
+{
+	unsigned i;
+	if (udp_perf_server_busy()) return;
+	for (i = 0; i < MAX_SESSIONS; i++) {
+		struct udp_session *s = &sessions[i];
+		if (!s->finished) continue;
+		print_udp_conn_stats(s);
+		udp_conn_report(&s->stats, s->duration_ms, UDP_DONE_SERVER);
+		xil_printf("UDP test finished\r\n");
+		s->finished = 0;
+	}
+}
+
+/* Номера пакетов и потери считаем отдельно для каждого UDP-потока. */
 static void udp_recv_perf_traffic(void *arg, struct udp_pcb *tpcb,
 		struct pbuf *p, const ip_addr_t *addr, u16_t port)
 {
-	static u8_t first = 1;
+	struct udp_session *session;
+	struct perf_stats *server;
 	u32_t drop_datagrams = 0;
 	s32_t recv_id;
-
-	/* first, check if the datagram is received in order */
-#ifdef __MICROBLAZE__
-	/* For Microblaze, word access are at 32 bit boundaries.
-	 * To read complete 4 byte of UDP ID from data payload,
-	 * we should read upper 2 bytes from current word boundary
-	 * of payload and lower 2 bytes from next word boundary of
-	 * payload.
-	 */
-	s16_t *payload;
-	payload = (s16_t *) (p->payload);
-	recv_id = (ntohs(payload[0]) << 16) | ntohs(payload[1]);
-#else
-	recv_id = ntohl(*((int *)(p->payload)));
-#endif
-	if (first && recv_id >= 0) {
-		/* Начинаем с первого принятого пакета, даже если пакет 0 потерян. */
-		pcb->remote_ip = *addr;
-		pcb->remote_port = port;
-		reset_stats();
-		/* Print connection statistics */
-		print_udp_conn_stats();
-		first = 0;
-	} else if (first) {
+	(void)arg;
+	if (p->tot_len < sizeof(recv_id) || pbuf_copy_partial(p, &recv_id,
+			sizeof(recv_id), 0) != sizeof(recv_id)) {
 		pbuf_free(p);
 		return;
 	}
+	recv_id = (s32_t)ntohl((u32_t)recv_id);
+	session = find_session(addr, port, recv_id >= 0);
+	if (!session) { pbuf_free(p); return; }
+	server = &session->stats;
 
 	if (recv_id < 0) {
-		u64_t now = get_time_ms();
-		u64_t diff_ms = now - server.start_time;
-		/* Send Ack */
+		session->duration_ms = get_time_ms() - server->start_time;
+		/* Ответ должен уйти до освобождения исходного pbuf. */
 		udp_sendto(tpcb, p, addr, port);
-		udp_conn_report(diff_ms, UDP_DONE_SERVER);
-		xil_printf("UDP test passed Successfully\n\r");
-		first = 1;
+		session->active = 0;
+		session->finished = 1;
 		pbuf_free(p);
 		return;
 	}
 
-	/* Update dropped datagrams statistics */
-	if (server.expected_datagram_id != recv_id) {
-		if (server.expected_datagram_id < recv_id) {
-			drop_datagrams =
-				recv_id - server.expected_datagram_id;
-			server.cnt_dropped_datagrams += drop_datagrams;
-			server.expected_datagram_id = recv_id + 1;
-		} else if (server.expected_datagram_id > recv_id) {
-			server.cnt_out_of_order_datagrams++;
-		}
+	if (server->expected_datagram_id < recv_id) {
+		drop_datagrams = recv_id - server->expected_datagram_id;
+		server->cnt_dropped_datagrams += drop_datagrams;
+		server->expected_datagram_id = recv_id + 1;
+	} else if (server->expected_datagram_id > recv_id) {
+		server->cnt_out_of_order_datagrams++;
 	} else {
-		server.expected_datagram_id++;
+		server->expected_datagram_id++;
 	}
 
-	server.cnt_datagrams++;
-
-	/* Record total bytes for final report */
-	server.total_bytes += p->tot_len;
-
-	if (REPORT_INTERVAL_TIME) {
-		u64_t now = get_time_ms();
-
-		server.i_report.cnt_datagrams++;
-		server.i_report.cnt_dropped_datagrams += drop_datagrams;
-
-		/* Record total bytes for interim report */
-		server.i_report.total_bytes += p->tot_len;
-		if (server.i_report.start_time) {
-			u64_t diff_ms = now - server.i_report.start_time;
-
-			if (diff_ms >= REPORT_INTERVAL_TIME) {
-				udp_conn_report(diff_ms, INTER_REPORT);
-				/* Reset Interim report counters */
-				server.i_report.start_time = 0;
-				server.i_report.total_bytes = 0;
-				server.i_report.cnt_datagrams = 0;
-				server.i_report.cnt_dropped_datagrams = 0;
-			}
-		} else {
-			/* Save start time for interim report */
-			server.i_report.start_time = now;
-		}
-	}
-
+	server->cnt_datagrams++;
+	server->total_bytes += p->tot_len;
 	pbuf_free(p);
-	return;
 }
 
 void start_application(void)

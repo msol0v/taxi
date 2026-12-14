@@ -250,8 +250,8 @@ assign sfp_i2c_sda = sfp_i2c_sda_t_reg ? 1'bz : sfp_i2c_sda_o_reg;
 
 wire [0:0] eth_resetn;
 wire       pl_clk0;
-wire [1:0] diag_control;
-wire [31:0] diag_status;
+wire [4:0] diag_control;
+logic [31:0] diag_status;
 wire [2:0] sfp_status;
 wire dma_loopback = diag_control[0];
 wire fifo_reset = diag_control[1];
@@ -263,24 +263,56 @@ taxi_sync_signal #(.WIDTH(6)) sync_sfp_status_inst (
 );
 reg [7:0] dma_tx_packets = '0;
 reg [7:0] dma_rx_packets = '0;
+reg [31:0] dma_rx_frames = '0;
+reg [31:0] dma_rx_stall_cycles = '0;
+wire [31:0] stat_gray[4];
+wire [31:0] stat_gray_sync[4];
+wire [31:0] stat_count[4];
+
+/* Код Грея позволяет читать счётчики других тактовых доменов без разрывов. */
+for (genvar c = 0; c < 4; c = c + 1) begin : stat_sync
+    taxi_sync_signal #(.WIDTH(32), .N(2)) sync_inst (
+        .clk(clk_312mhz_int), .in(stat_gray[c]), .out(stat_gray_sync[c])
+    );
+    assign stat_count[c][31] = stat_gray_sync[c][31];
+    for (genvar b = 0; b < 31; b = b + 1) begin : bit_decode
+        assign stat_count[c][b] = stat_count[c][b+1] ^ stat_gray_sync[c][b];
+    end
+end
 
 always @(posedge clk_312mhz_int) begin
     if (rst_312mhz_int || !eth_resetn[0] || fifo_reset) begin
         dma_tx_packets <= '0;
         dma_rx_packets <= '0;
+        dma_rx_frames <= '0;
+        dma_rx_stall_cycles <= '0;
     end else begin
         if (dma_tx_tvalid && dma_tx_tready && dma_tx_tlast)
             dma_tx_packets <= dma_tx_packets + 1'b1;
-        if (dma_rx_tvalid && dma_rx_tready && dma_rx_tlast)
+        if (dma_rx_tvalid && dma_rx_tready && dma_rx_tlast) begin
             dma_rx_packets <= dma_rx_packets + 1'b1;
+            dma_rx_frames <= dma_rx_frames + 1'b1;
+        end
+        if (dma_rx_tvalid && !dma_rx_tready)
+            dma_rx_stall_cycles <= dma_rx_stall_cycles + 1'b1;
     end
 end
 
-// ABI A1: [31:24] ID, [23:16] RX packets, [15:8] TX packets,
+// ABI A2, страница 0: [31:24] ID, [23:16] RX packets, [15:8] TX packets,
 // [7] RX valid, [6] TX ready, [5:3] fault/LOS/absent,
 // [2:0] RX reset/TX reset/10G RX link status.
-assign diag_status = {8'hA1, dma_rx_packets, dma_tx_packets,
-    dma_rx_tvalid, dma_tx_tready, sfp_status_sync2};
+always_comb begin
+    case (diag_control[4:2])
+        3'd1: diag_status = stat_count[0]; // MAC: хорошие кадры
+        3'd2: diag_status = stat_count[1]; // MAC: плохие кадры
+        3'd3: diag_status = stat_count[2]; // RX FIFO: принятые кадры
+        3'd4: diag_status = stat_count[3]; // RX FIFO: переполнения
+        3'd5: diag_status = dma_rx_frames; // поток RX перед DMA
+        3'd6: diag_status = dma_rx_stall_cycles; // такты ожидания DMA
+        default: diag_status = {8'hA2, dma_rx_packets, dma_tx_packets,
+            dma_rx_tvalid, dma_tx_tready, sfp_status_sync2};
+    endcase
+end
 
 // DMA -> Ethernet TX
 wire [31:0] dma_tx_tdata;
@@ -369,6 +401,10 @@ core_inst (
     .led(led),
     .sfp_led(sfp_led),
     .sfp_status(sfp_status),
+    .stat_mac_good_gray(stat_gray[0]),
+    .stat_mac_bad_gray(stat_gray[1]),
+    .stat_fifo_good_gray(stat_gray[2]),
+    .stat_fifo_overflow_gray(stat_gray[3]),
 
     /*
      * Ethernet: SFP+

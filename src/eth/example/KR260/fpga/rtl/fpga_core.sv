@@ -43,6 +43,10 @@ module fpga_core #
     output wire logic [1:0]  sfp_led,
     // Asynchronous to the DMA clock; synchronize at the consumer.
     output wire logic [2:0]  sfp_status,
+    output wire logic [31:0] stat_mac_good_gray,
+    output wire logic [31:0] stat_mac_bad_gray,
+    output wire logic [31:0] stat_fifo_good_gray,
+    output wire logic [31:0] stat_fifo_overflow_gray,
 
     /*
      * Ethernet: SFP+
@@ -95,6 +99,45 @@ wire sfp_rx_status[1];
 assign sfp_status = {sfp_rx_rst[0], sfp_tx_rst[0], sfp_rx_status[0]};
 assign sfp_led = {sfp_rx_status[0], ~sfp_mod_abs};
 assign led = {sfp_rx_status[0], ~rst};
+
+wire mac_good_pulse[1], mac_bad_pulse[1];
+wire fifo_good_pulse, fifo_overflow_pulse;
+reg [31:0] mac_good_count = '0, mac_bad_count = '0;
+reg [31:0] fifo_good_count = '0, fifo_overflow_count = '0;
+reg [31:0] mac_good_gray = '0, mac_bad_gray = '0;
+reg [31:0] fifo_good_gray = '0, fifo_overflow_gray = '0;
+
+/* Счётчики в исходных доменах; в PS передаётся код Грея. */
+always @(posedge sfp_rx_clk[0]) begin
+    if (sfp_rx_rst[0]) begin
+        mac_good_count <= '0;
+        mac_bad_count <= '0;
+        mac_good_gray <= '0;
+        mac_bad_gray <= '0;
+    end else begin
+        if (mac_good_pulse[0]) mac_good_count <= mac_good_count + 1'b1;
+        if (mac_bad_pulse[0]) mac_bad_count <= mac_bad_count + 1'b1;
+        mac_good_gray <= mac_good_count ^ (mac_good_count >> 1);
+        mac_bad_gray <= mac_bad_count ^ (mac_bad_count >> 1);
+    end
+end
+always @(posedge sfp_rx_clk[0]) begin
+    if (sfp_rx_rst[0]) begin
+        fifo_good_count <= '0;
+        fifo_overflow_count <= '0;
+        fifo_good_gray <= '0;
+        fifo_overflow_gray <= '0;
+    end else begin
+        if (fifo_good_pulse) fifo_good_count <= fifo_good_count + 1'b1;
+        if (fifo_overflow_pulse) fifo_overflow_count <= fifo_overflow_count + 1'b1;
+        fifo_good_gray <= fifo_good_count ^ (fifo_good_count >> 1);
+        fifo_overflow_gray <= fifo_overflow_count ^ (fifo_overflow_count >> 1);
+    end
+end
+assign stat_mac_good_gray = mac_good_gray;
+assign stat_mac_bad_gray = mac_bad_gray;
+assign stat_fifo_good_gray = fifo_good_gray;
+assign stat_fifo_overflow_gray = fifo_overflow_gray;
 
 wire sfp_gtpowergood;
 
@@ -341,8 +384,8 @@ if (MAC_DATA_W == 16) begin : sfp_mac
         .stat_rx_pkt_mcast(),
         .stat_rx_pkt_bcast(),
         .stat_rx_pkt_vlan(),
-        .stat_rx_pkt_good(),
-        .stat_rx_pkt_bad(),
+        .stat_rx_pkt_good(mac_good_pulse),
+        .stat_rx_pkt_bad(mac_bad_pulse),
         .stat_rx_err_oversize(),
         .stat_rx_err_bad_fcs(),
         .stat_rx_err_bad_block(),
@@ -598,8 +641,8 @@ end else begin : sfp_mac
         .stat_rx_pkt_mcast(),
         .stat_rx_pkt_bcast(),
         .stat_rx_pkt_vlan(),
-        .stat_rx_pkt_good(),
-        .stat_rx_pkt_bad(),
+        .stat_rx_pkt_good(mac_good_pulse),
+        .stat_rx_pkt_bad(mac_bad_pulse),
         .stat_rx_err_oversize(),
         .stat_rx_err_bad_fcs(),
         .stat_rx_err_bad_block(),
@@ -763,9 +806,9 @@ for (genvar n = 0; n < $size(axis_sfp_tx); n = n + 1) begin : sfp_ch
          */
         .s_status_depth(),
         .s_status_depth_commit(),
-        .s_status_overflow(),
+        .s_status_overflow(fifo_overflow_pulse),
         .s_status_bad_frame(),
-        .s_status_good_frame(),
+        .s_status_good_frame(fifo_good_pulse),
         .m_status_depth(),
         .m_status_depth_commit(),
         .m_status_overflow(),
