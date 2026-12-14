@@ -19,3 +19,5 @@
 /vitis_workspace/*/.gitignore
 /vitis_workspace/*/*.prj
 /vitis_workspace/*/src/README.txt
+
+/vitis_sg_workspace/

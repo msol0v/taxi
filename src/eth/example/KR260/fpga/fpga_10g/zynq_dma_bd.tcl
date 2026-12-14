@@ -1,15 +1,4 @@
 
-# KR260 Taxi 10G block design, adapted from the Corundum KR260 PS setup.
-#
-# Architecture:
-#   ZynqMP PS M_AXI_HPM0_FPD -> AXI DMA control registers (0xA0000000)
-#   AXI DMA MM2S/S2MM/SG     -> PS DDR via S_AXI_HPC0_FPD
-#   AXI DMA packet streams   -> 32-bit m_axis_eth_tx / s_axis_eth_rx
-#
-# The external eth_clk input must be driven by the existing 312.5 MHz
-# Ethernet clock in rtl/fpga.sv.  pl_clk0 remains the 250 MHz PS AXI clock.
-# Run this file once in a Vivado 2022.2 project; it creates design zynq_ps.
-
 ################################################################
 # This is a generated script based on design: zynq_ps
 #
@@ -38,7 +27,7 @@ if { [string first $scripts_vivado_version $current_vivado_version] == -1 } {
    puts ""
    catch {common::send_gid_msg -ssname BD::TCL -id 2041 -severity "ERROR" "This script was generated using Vivado <$scripts_vivado_version> and is being run in <$current_vivado_version> of Vivado. Please run the script in Vivado <$scripts_vivado_version> then open the design in Vivado <$current_vivado_version>. Upgrade the design by running \"Tools => Report => Report IP Status...\", then run write_bd_tcl to create an updated script."}
 
-   error "Unsupported Vivado version: $current_vivado_version (expected $scripts_vivado_version)"
+   return 1
 }
 
 ################################################################
@@ -135,12 +124,14 @@ set bCheckIPs 1
 if { $bCheckIPs == 1 } {
    set list_check_ips "\ 
 xilinx.com:ip:axi_dma:7.1\
+xilinx.com:ip:axi_gpio:2.0\
 xilinx.com:ip:axi_clock_converter:2.1\
 xilinx.com:ip:axi_protocol_converter:2.1\
-xilinx.com:ip:xlconcat:2.1\
 xilinx.com:ip:smartconnect:1.0\
+xilinx.com:ip:xlconcat:2.1\
 xilinx.com:ip:proc_sys_reset:5.0\
 xilinx.com:ip:xlconstant:1.1\
+xilinx.com:ip:system_ila:1.1\
 xilinx.com:ip:zynq_ultra_ps_e:3.4\
 "
 
@@ -226,18 +217,15 @@ proc create_root_design { parentCell } {
 
 
   # Create ports
+  set diag_control [ create_bd_port -dir O -from 1 -to 0 diag_control ]
+  set diag_status [ create_bd_port -dir I -from 31 -to 0 diag_status ]
   set eth_clk [ create_bd_port -dir I -type clk -freq_hz 312500000 eth_clk ]
   set_property -dict [ list \
    CONFIG.ASSOCIATED_BUSIF {m_axis_eth_tx:s_axis_eth_rx} \
    CONFIG.ASSOCIATED_RESET {eth_resetn} \
  ] $eth_clk
   set eth_resetn [ create_bd_port -dir O -from 0 -to 0 -type rst eth_resetn ]
-  create_bd_port -dir O -from 1 -to 0 diag_control
-  create_bd_port -dir I -from 31 -to 0 diag_status
   set pl_clk0 [ create_bd_port -dir O -type clk pl_clk0 ]
-  set_property -dict [ list \
-   CONFIG.ASSOCIATED_BUSIF {} \
- ] $pl_clk0
 
   # Create instance: axi_dma, and set properties
   set axi_dma [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_dma:7.1 axi_dma ]
@@ -249,7 +237,7 @@ proc create_root_design { parentCell } {
     CONFIG.c_include_s2mm {1} \
     CONFIG.c_include_s2mm_dre {1} \
     CONFIG.c_include_s2mm_sf {1} \
-    CONFIG.c_include_sg {0} \
+    CONFIG.c_include_sg {1} \
     CONFIG.c_increase_throughput {1} \
     CONFIG.c_m_axi_mm2s_data_width {128} \
     CONFIG.c_m_axi_s2mm_data_width {128} \
@@ -261,13 +249,17 @@ proc create_root_design { parentCell } {
     CONFIG.c_sg_length_width {23} \
   ] $axi_dma
 
-  # Software loopback/FIFO reset and read-only link/stream diagnostics.
-  set diag_gpio [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 diag_gpio]
-  set_property -dict [list CONFIG.C_IS_DUAL {1} CONFIG.C_GPIO_WIDTH {2} \
-    CONFIG.C_ALL_OUTPUTS {1} CONFIG.C_DOUT_DEFAULT {0x00000002} \
-    CONFIG.C_GPIO2_WIDTH {32} CONFIG.C_ALL_INPUTS_2 {1}] $diag_gpio
-  set dma_ctrl_sc [create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 dma_ctrl_sc]
-  set_property -dict [list CONFIG.NUM_SI {1} CONFIG.NUM_MI {2}] $dma_ctrl_sc
+
+  # Create instance: diag_gpio, and set properties
+  set diag_gpio [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 diag_gpio ]
+  set_property -dict [list \
+    CONFIG.C_ALL_INPUTS_2 {1} \
+    CONFIG.C_ALL_OUTPUTS {1} \
+    CONFIG.C_DOUT_DEFAULT {0x00000002} \
+    CONFIG.C_GPIO2_WIDTH {32} \
+    CONFIG.C_GPIO_WIDTH {2} \
+    CONFIG.C_IS_DUAL {1} \
+  ] $diag_gpio
 
 
   # Create instance: dma_ctrl_cc, and set properties
@@ -278,6 +270,14 @@ proc create_root_design { parentCell } {
   # Create instance: dma_ctrl_pc, and set properties
   set dma_ctrl_pc [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_protocol_converter:2.1 dma_ctrl_pc ]
   set_property CONFIG.MI_PROTOCOL {AXI4LITE} $dma_ctrl_pc
+
+
+  # Create instance: dma_ctrl_sc, and set properties
+  set dma_ctrl_sc [ create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 dma_ctrl_sc ]
+  set_property -dict [list \
+    CONFIG.NUM_MI {2} \
+    CONFIG.NUM_SI {1} \
+  ] $dma_ctrl_sc
 
 
   # Create instance: dma_irq_concat, and set properties
@@ -292,7 +292,7 @@ proc create_root_design { parentCell } {
   set dma_mem_sc [ create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 dma_mem_sc ]
   set_property -dict [list \
     CONFIG.NUM_MI {1} \
-    CONFIG.NUM_SI {2} \
+    CONFIG.NUM_SI {3} \
   ] $dma_mem_sc
 
 
@@ -309,6 +309,70 @@ proc create_root_design { parentCell } {
 
   # Create instance: proc_sys_reset, and set properties
   set proc_sys_reset [ create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 proc_sys_reset ]
+
+  # Create instance: system_ila_0, and set properties
+  set system_ila_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:system_ila:1.1 system_ila_0 ]
+  set_property -dict [list \
+    CONFIG.C_MON_TYPE {INTERFACE} \
+    CONFIG.C_NUM_MONITOR_SLOTS {6} \
+    CONFIG.C_SLOT_0_APC_EN {0} \
+    CONFIG.C_SLOT_0_AXI_AR_SEL_DATA {1} \
+    CONFIG.C_SLOT_0_AXI_AR_SEL_TRIG {1} \
+    CONFIG.C_SLOT_0_AXI_AW_SEL_DATA {0} \
+    CONFIG.C_SLOT_0_AXI_AW_SEL_TRIG {0} \
+    CONFIG.C_SLOT_0_AXI_B_SEL_DATA {0} \
+    CONFIG.C_SLOT_0_AXI_B_SEL_TRIG {0} \
+    CONFIG.C_SLOT_0_AXI_R_SEL_DATA {1} \
+    CONFIG.C_SLOT_0_AXI_R_SEL_TRIG {1} \
+    CONFIG.C_SLOT_0_AXI_W_SEL_DATA {0} \
+    CONFIG.C_SLOT_0_AXI_W_SEL_TRIG {0} \
+    CONFIG.C_SLOT_0_INTF_TYPE {xilinx.com:interface:aximm_rtl:1.0} \
+    CONFIG.C_SLOT_1_APC_EN {0} \
+    CONFIG.C_SLOT_1_AXI_AR_SEL_DATA {0} \
+    CONFIG.C_SLOT_1_AXI_AR_SEL_TRIG {0} \
+    CONFIG.C_SLOT_1_AXI_AW_SEL_DATA {1} \
+    CONFIG.C_SLOT_1_AXI_AW_SEL_TRIG {1} \
+    CONFIG.C_SLOT_1_AXI_B_SEL_DATA {1} \
+    CONFIG.C_SLOT_1_AXI_B_SEL_TRIG {1} \
+    CONFIG.C_SLOT_1_AXI_R_SEL_DATA {0} \
+    CONFIG.C_SLOT_1_AXI_R_SEL_TRIG {0} \
+    CONFIG.C_SLOT_1_AXI_W_SEL_DATA {1} \
+    CONFIG.C_SLOT_1_AXI_W_SEL_TRIG {1} \
+    CONFIG.C_SLOT_1_INTF_TYPE {xilinx.com:interface:aximm_rtl:1.0} \
+    CONFIG.C_SLOT_2_APC_EN {0} \
+    CONFIG.C_SLOT_2_AXI_AR_SEL_DATA {1} \
+    CONFIG.C_SLOT_2_AXI_AR_SEL_TRIG {1} \
+    CONFIG.C_SLOT_2_AXI_AW_SEL_DATA {1} \
+    CONFIG.C_SLOT_2_AXI_AW_SEL_TRIG {1} \
+    CONFIG.C_SLOT_2_AXI_B_SEL_DATA {1} \
+    CONFIG.C_SLOT_2_AXI_B_SEL_TRIG {1} \
+    CONFIG.C_SLOT_2_AXI_R_SEL_DATA {1} \
+    CONFIG.C_SLOT_2_AXI_R_SEL_TRIG {1} \
+    CONFIG.C_SLOT_2_AXI_W_SEL_DATA {1} \
+    CONFIG.C_SLOT_2_AXI_W_SEL_TRIG {1} \
+    CONFIG.C_SLOT_2_INTF_TYPE {xilinx.com:interface:aximm_rtl:1.0} \
+    CONFIG.C_SLOT_3_APC_EN {0} \
+    CONFIG.C_SLOT_3_AXI_DATA_SEL {1} \
+    CONFIG.C_SLOT_3_AXI_TRIG_SEL {1} \
+    CONFIG.C_SLOT_3_INTF_TYPE {xilinx.com:interface:axis_rtl:1.0} \
+    CONFIG.C_SLOT_4_APC_EN {0} \
+    CONFIG.C_SLOT_4_AXI_AR_SEL_DATA {1} \
+    CONFIG.C_SLOT_4_AXI_AR_SEL_TRIG {1} \
+    CONFIG.C_SLOT_4_AXI_AW_SEL_DATA {1} \
+    CONFIG.C_SLOT_4_AXI_AW_SEL_TRIG {1} \
+    CONFIG.C_SLOT_4_AXI_B_SEL_DATA {1} \
+    CONFIG.C_SLOT_4_AXI_B_SEL_TRIG {1} \
+    CONFIG.C_SLOT_4_AXI_R_SEL_DATA {1} \
+    CONFIG.C_SLOT_4_AXI_R_SEL_TRIG {1} \
+    CONFIG.C_SLOT_4_AXI_W_SEL_DATA {1} \
+    CONFIG.C_SLOT_4_AXI_W_SEL_TRIG {1} \
+    CONFIG.C_SLOT_4_INTF_TYPE {xilinx.com:interface:aximm_rtl:1.0} \
+    CONFIG.C_SLOT_5_APC_EN {0} \
+    CONFIG.C_SLOT_5_AXI_DATA_SEL {1} \
+    CONFIG.C_SLOT_5_AXI_TRIG_SEL {1} \
+    CONFIG.C_SLOT_5_INTF_TYPE {xilinx.com:interface:axis_rtl:1.0} \
+  ] $system_ila_0
+
 
   # Create instance: zynq_ultra_ps, and set properties
   set zynq_ultra_ps [ create_bd_cell -type ip -vlnv xilinx.com:ip:zynq_ultra_ps_e:3.4 zynq_ultra_ps ]
@@ -646,26 +710,37 @@ Port;FD4A0000;FD4AFFFF;1|FPD;DPDMA;FD4C0000;FD4CFFFF;1|FPD;DDR_XMPU5_CFG;FD05000
 
   # Create interface connections
   connect_bd_intf_net -intf_net S_AXIS_S2MM_0_1 [get_bd_intf_ports s_axis_eth_rx] [get_bd_intf_pins axi_dma/S_AXIS_S2MM]
+connect_bd_intf_net -intf_net [get_bd_intf_nets S_AXIS_S2MM_0_1] [get_bd_intf_ports s_axis_eth_rx] [get_bd_intf_pins system_ila_0/SLOT_5_AXIS]
+  set_property HDL_ATTRIBUTE.DEBUG {true} [get_bd_intf_nets S_AXIS_S2MM_0_1]
   connect_bd_intf_net -intf_net S_AXI_HPC0_FPD_0_1 [get_bd_intf_pins dma_mem_cc/M_AXI] [get_bd_intf_pins zynq_ultra_ps/S_AXI_HPC0_FPD]
   connect_bd_intf_net -intf_net axi_dma_M_AXIS_MM2S [get_bd_intf_ports m_axis_eth_tx] [get_bd_intf_pins axi_dma/M_AXIS_MM2S]
+connect_bd_intf_net -intf_net [get_bd_intf_nets axi_dma_M_AXIS_MM2S] [get_bd_intf_ports m_axis_eth_tx] [get_bd_intf_pins system_ila_0/SLOT_3_AXIS]
+  set_property HDL_ATTRIBUTE.DEBUG {true} [get_bd_intf_nets axi_dma_M_AXIS_MM2S]
   connect_bd_intf_net -intf_net axi_dma_M_AXI_MM2S [get_bd_intf_pins axi_dma/M_AXI_MM2S] [get_bd_intf_pins dma_mem_sc/S00_AXI]
+connect_bd_intf_net -intf_net [get_bd_intf_nets axi_dma_M_AXI_MM2S] [get_bd_intf_pins axi_dma/M_AXI_MM2S] [get_bd_intf_pins system_ila_0/SLOT_0_AXI]
+  set_property HDL_ATTRIBUTE.DEBUG {true} [get_bd_intf_nets axi_dma_M_AXI_MM2S]
   connect_bd_intf_net -intf_net axi_dma_M_AXI_S2MM [get_bd_intf_pins axi_dma/M_AXI_S2MM] [get_bd_intf_pins dma_mem_sc/S01_AXI]
-  connect_bd_intf_net [get_bd_intf_pins dma_ctrl_cc/M_AXI] [get_bd_intf_pins dma_ctrl_sc/S00_AXI]
-  connect_bd_intf_net [get_bd_intf_pins dma_ctrl_sc/M00_AXI] [get_bd_intf_pins axi_dma/S_AXI_LITE]
-  connect_bd_intf_net [get_bd_intf_pins dma_ctrl_sc/M01_AXI] [get_bd_intf_pins diag_gpio/S_AXI]
+connect_bd_intf_net -intf_net [get_bd_intf_nets axi_dma_M_AXI_S2MM] [get_bd_intf_pins axi_dma/M_AXI_S2MM] [get_bd_intf_pins system_ila_0/SLOT_1_AXI]
+  set_property HDL_ATTRIBUTE.DEBUG {true} [get_bd_intf_nets axi_dma_M_AXI_S2MM]
+  connect_bd_intf_net -intf_net axi_dma_M_AXI_SG [get_bd_intf_pins axi_dma/M_AXI_SG] [get_bd_intf_pins dma_mem_sc/S02_AXI]
+connect_bd_intf_net -intf_net [get_bd_intf_nets axi_dma_M_AXI_SG] [get_bd_intf_pins axi_dma/M_AXI_SG] [get_bd_intf_pins system_ila_0/SLOT_2_AXI]
+  set_property HDL_ATTRIBUTE.DEBUG {true} [get_bd_intf_nets axi_dma_M_AXI_SG]
+  connect_bd_intf_net -intf_net dma_ctrl_cc_M_AXI [get_bd_intf_pins dma_ctrl_cc/M_AXI] [get_bd_intf_pins dma_ctrl_sc/S00_AXI]
   connect_bd_intf_net -intf_net dma_ctrl_pc_M_AXI [get_bd_intf_pins dma_ctrl_cc/S_AXI] [get_bd_intf_pins dma_ctrl_pc/M_AXI]
+  connect_bd_intf_net -intf_net dma_ctrl_sc_M00_AXI [get_bd_intf_pins axi_dma/S_AXI_LITE] [get_bd_intf_pins dma_ctrl_sc/M00_AXI]
+connect_bd_intf_net -intf_net [get_bd_intf_nets dma_ctrl_sc_M00_AXI] [get_bd_intf_pins dma_ctrl_sc/M00_AXI] [get_bd_intf_pins system_ila_0/SLOT_4_AXI]
+  set_property HDL_ATTRIBUTE.DEBUG {true} [get_bd_intf_nets dma_ctrl_sc_M00_AXI]
+  connect_bd_intf_net -intf_net dma_ctrl_sc_M01_AXI [get_bd_intf_pins diag_gpio/S_AXI] [get_bd_intf_pins dma_ctrl_sc/M01_AXI]
   connect_bd_intf_net -intf_net dma_mem_sc_M00_AXI [get_bd_intf_pins dma_mem_cc/S_AXI] [get_bd_intf_pins dma_mem_sc/M00_AXI]
   connect_bd_intf_net -intf_net zynq_ultra_ps_M_AXI_HPM0_FPD [get_bd_intf_pins dma_ctrl_pc/S_AXI] [get_bd_intf_pins zynq_ultra_ps/M_AXI_HPM0_FPD]
 
   # Create port connections
-  connect_bd_net [get_bd_ports diag_control] [get_bd_pins diag_gpio/gpio_io_o]
-  connect_bd_net [get_bd_ports diag_status] [get_bd_pins diag_gpio/gpio2_io_i]
-  connect_bd_net [get_bd_ports eth_clk] [get_bd_pins dma_ctrl_sc/aclk] [get_bd_pins diag_gpio/s_axi_aclk]
-  connect_bd_net [get_bd_pins eth_reset/peripheral_aresetn] [get_bd_pins dma_ctrl_sc/aresetn] [get_bd_pins diag_gpio/s_axi_aresetn]
   connect_bd_net -net axi_dma_mm2s_introut [get_bd_pins axi_dma/mm2s_introut] [get_bd_pins dma_irq_concat/In0]
   connect_bd_net -net axi_dma_s2mm_introut [get_bd_pins axi_dma/s2mm_introut] [get_bd_pins dma_irq_concat/In1]
-  connect_bd_net -net eth_clk_1 [get_bd_ports eth_clk] [get_bd_pins axi_dma/m_axi_mm2s_aclk] [get_bd_pins axi_dma/m_axi_s2mm_aclk] [get_bd_pins axi_dma/s_axi_lite_aclk] [get_bd_pins dma_ctrl_cc/m_axi_aclk] [get_bd_pins dma_mem_cc/s_axi_aclk] [get_bd_pins dma_mem_sc/aclk] [get_bd_pins eth_reset/slowest_sync_clk]
-  connect_bd_net -net eth_reset_peripheral_aresetn [get_bd_ports eth_resetn] [get_bd_pins axi_dma/axi_resetn] [get_bd_pins dma_ctrl_cc/m_axi_aresetn] [get_bd_pins dma_mem_cc/s_axi_aresetn] [get_bd_pins dma_mem_sc/aresetn] [get_bd_pins eth_reset/peripheral_aresetn]
+  connect_bd_net -net diag_gpio_gpio_io_o [get_bd_ports diag_control] [get_bd_pins diag_gpio/gpio_io_o]
+  connect_bd_net -net diag_status_1 [get_bd_ports diag_status] [get_bd_pins diag_gpio/gpio2_io_i]
+  connect_bd_net -net eth_clk_1 [get_bd_ports eth_clk] [get_bd_pins axi_dma/m_axi_mm2s_aclk] [get_bd_pins axi_dma/m_axi_s2mm_aclk] [get_bd_pins axi_dma/m_axi_sg_aclk] [get_bd_pins axi_dma/s_axi_lite_aclk] [get_bd_pins diag_gpio/s_axi_aclk] [get_bd_pins dma_ctrl_cc/m_axi_aclk] [get_bd_pins dma_ctrl_sc/aclk] [get_bd_pins dma_mem_cc/s_axi_aclk] [get_bd_pins dma_mem_sc/aclk] [get_bd_pins eth_reset/slowest_sync_clk] [get_bd_pins system_ila_0/clk]
+  connect_bd_net -net eth_reset_peripheral_aresetn [get_bd_ports eth_resetn] [get_bd_pins axi_dma/axi_resetn] [get_bd_pins diag_gpio/s_axi_aresetn] [get_bd_pins dma_ctrl_cc/m_axi_aresetn] [get_bd_pins dma_ctrl_sc/aresetn] [get_bd_pins dma_mem_cc/s_axi_aresetn] [get_bd_pins dma_mem_sc/aresetn] [get_bd_pins eth_reset/peripheral_aresetn] [get_bd_pins system_ila_0/resetn]
   connect_bd_net -net irq_zero_dout [get_bd_pins dma_irq_concat/In2] [get_bd_pins dma_irq_concat/In3] [get_bd_pins dma_irq_concat/In4] [get_bd_pins dma_irq_concat/In5] [get_bd_pins dma_irq_concat/In6] [get_bd_pins dma_irq_concat/In7] [get_bd_pins irq_zero/dout]
   connect_bd_net -net pl_ps_irq0_0_1 [get_bd_pins dma_irq_concat/dout] [get_bd_pins zynq_ultra_ps/pl_ps_irq0]
   connect_bd_net -net proc_sys_reset_interconnect_aresetn [get_bd_pins proc_sys_reset/interconnect_aresetn]
@@ -675,6 +750,9 @@ Port;FD4A0000;FD4AFFFF;1|FPD;DPDMA;FD4C0000;FD4CFFFF;1|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net zynq_ultra_ps_pl_resetn0 [get_bd_pins eth_reset/ext_reset_in] [get_bd_pins proc_sys_reset/ext_reset_in] [get_bd_pins zynq_ultra_ps/pl_resetn0]
 
   # Create address segments
+  # SG читает и обновляет дескрипторы в той же DDR, что и каналы данных.
+  assign_bd_address -offset 0x00000000 -range 0x80000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_SG] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_LOW] -force
+  assign_bd_address -offset 0x000800000000 -range 0x000800000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_SG] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_HIGH] -force
   assign_bd_address -offset 0x000800000000 -range 0x000800000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_MM2S] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_HIGH] -force
   assign_bd_address -offset 0x00000000 -range 0x80000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_MM2S] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_LOW] -force
   assign_bd_address -offset 0x000800000000 -range 0x000800000000 -target_address_space [get_bd_addr_spaces axi_dma/Data_S2MM] [get_bd_addr_segs zynq_ultra_ps/SAXIGP0/HPC0_DDR_HIGH] -force
@@ -698,19 +776,14 @@ Port;FD4A0000;FD4AFFFF;1|FPD;DPDMA;FD4C0000;FD4CFFFF;1|FPD;DDR_XMPU5_CFG;FD05000
 
 create_root_design ""
 
-# Generate the block design and wrapper as part of project creation.
+
+
+# Генерация BD и wrapper нужна для сборки через Makefile.
 set bd_file [get_files -quiet zynq_ps.bd]
-if {[llength $bd_file] != 1} {
-    error "zynq_ps.bd was not created"
-}
+if {[llength $bd_file] != 1} { error "zynq_ps.bd was not created" }
 generate_target all $bd_file
 make_wrapper -files $bd_file -top
-
 set wrapper_file fpga.gen/sources_1/bd/zynq_ps/hdl/zynq_ps_wrapper.v
-if {![file exists $wrapper_file]} {
-    error "BD wrapper was not generated: $wrapper_file"
-}
+if {![file exists $wrapper_file]} { error "BD wrapper was not generated: $wrapper_file" }
 add_files -norecurse $wrapper_file
 update_compile_order -fileset sources_1
-
-

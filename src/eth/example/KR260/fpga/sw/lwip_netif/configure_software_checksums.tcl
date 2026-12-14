@@ -36,10 +36,13 @@ proc configure_software_checksums {workspace} {
     close $f
     set from "\tcmp\tx0, #0x4\n\tbeq\tInitEL1\n\n\tb \terror"
     set to "\tcmp\tx0, #0x4\n\tbeq\tInitEL1\n\n\tcmp\tx0, #0x8\n\tbeq\tInitEL2\n\n\tb \terror\nInitEL2:\n\tmov\tx2, #0x80000000\n\tmsr\tHCR_EL2, x2\n\tmov\tx2, #3\n\tmsr\tCNTHCTL_EL2, x2\n\tmsr\tCNTVOFF_EL2, xzr\n\tisb\n\tmov\tx1, #0x3c5\n\tmsr\tSPSR_EL2, x1\n\tldr\tx1, =InitEL1\n\tmsr\tELR_EL2, x1\n\tisb\n\teret"
-    if {[string first $from $boot] < 0} {
+    if {[string first $to $boot] >= 0} {
+        # Переход EL2 -> EL1 уже добавлен предыдущей сборкой.
+    } elseif {[string first $from $boot] < 0} {
         error "Cannot locate the Standalone EL-level dispatch in $boot_source"
+    } else {
+        set boot [string replace $boot [string first $from $boot] [expr {[string first $from $boot] + [string length $from] - 1}] $to]
     }
-    set boot [string replace $boot [string first $from $boot] [expr {[string first $from $boot] + [string length $from] - 1}] $to]
     set f [open $boot_source w]
     puts -nonewline $f $boot
     close $f
